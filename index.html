@@ -159,19 +159,32 @@ function majorOf(sub,groups){
 /* ---------- learned classification rules (v3) ---------- */
 function normalizeStore(t){
   var x=String(t||"").normalize("NFKC").toLowerCase();
-  x=x.replace(/[\s　]+/g,"");
   x=x.replace(/(株式会社|有限会社|\(株\)|（株）)/g,"");
+  x=x.replace(/[\s　・、。,，．:：;；/／\\|｜\-‐―–—_~〜()（）\[\]［］{}「」'"“”’＊*+＋#＃@＠!！?？]+/g,"");
+  x=x.replace(/[0-9]+/g,"");
+  var small={"ぁ":"あ","ぃ":"い","ぅ":"う","ぇ":"え","ぉ":"お","っ":"つ","ゃ":"や","ゅ":"ゆ","ょ":"よ","ゎ":"わ","ゕ":"か","ゖ":"け",
+             "ァ":"ア","ィ":"イ","ゥ":"ウ","ェ":"エ","ォ":"オ","ッ":"ツ","ャ":"ヤ","ュ":"ユ","ョ":"ヨ","ヮ":"ワ","ヵ":"カ","ヶ":"ケ"};
+  x=x.replace(/[ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶ]/g,function(c){return small[c]||c;});
   return x;
+}
+function mergeRules(a,b){
+  var byPat={};
+  (a||[]).concat(b||[]).forEach(function(r){
+    if(!r||!r.pattern) return;
+    var cur=byPat[r.pattern];
+    if(!cur || (r.updatedAt||0)>=(cur.updatedAt||0)) byPat[r.pattern]=r;
+  });
+  return Object.keys(byPat).map(function(k){return byPat[k];});
 }
 function learnRule(store,category){
   var pat=normalizeStore(store);
   if(!pat||!category) return;
   var found=false;
   state.categoryRules=state.categoryRules.map(function(r){
-    if(r.pattern===pat){ found=true; return {pattern:pat,store:store,category:category}; }
+    if(r.pattern===pat){ found=true; return {pattern:pat,store:store,category:category,updatedAt:Date.now()}; }
     return r;
   });
-  if(!found) state.categoryRules=state.categoryRules.concat([{pattern:pat,store:store,category:category}]);
+  if(!found) state.categoryRules=state.categoryRules.concat([{pattern:pat,store:store,category:category,updatedAt:Date.now()}]);
   saveSettings();
 }
 function removeRule(pat){
@@ -238,7 +251,16 @@ function loadState(){
     categoryGroups:settings.categoryGroups||DEFAULT_CATEGORY_GROUPS,
     incomeCategories:settings.incomeCategories||DEFAULT_INCOME_CATEGORIES,
     paymentMethods:settings.paymentMethods||DEFAULT_PAYMENT_METHODS,
-    categoryRules:settings.categoryRules||[],
+    categoryRules:(function(){
+      var byPat={};
+      (settings.categoryRules||[]).forEach(function(r){
+        if(!r) return;
+        var pat=normalizeStore(r.store||r.pattern||"");
+        if(!pat||!r.category) return;
+        byPat[pat]={pattern:pat,store:r.store||r.pattern,category:r.category,updatedAt:r.updatedAt||0};
+      });
+      return Object.keys(byPat).map(function(k){return byPat[k];});
+    })(),
     budgets:settings.budgets||{},
     syncUrl:syncUrl,
     person:person
@@ -259,17 +281,32 @@ function syncEndpoint(){
   if(!state.syncUrl) return null;
   return state.syncUrl.replace(/\/$/,"")+"/kakeibo-data.json";
 }
+var pushInFlight=false, pushQueued=false;
 function pushToCloud(){
   var url=syncEndpoint(); if(!url) return;
-  var payload={
-    transactions:state.transactions,
-    settings:{categoryGroups:state.categoryGroups, incomeCategories:state.incomeCategories, paymentMethods:state.paymentMethods, categoryRules:state.categoryRules, budgets:state.budgets},
-    updatedAt:Date.now()
-  };
-  state._lastSyncedAt=payload.updatedAt;
-  fetch(url,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)})
-    .then(function(res){ setSyncStatus(res.ok?"ok":"error"); })
-    .catch(function(){ setSyncStatus("error"); });
+  if(pushInFlight){ pushQueued=true; return; }
+  pushInFlight=true;
+  fetch(url).then(function(res){ return res.ok?res.json():null; }).catch(function(){ return null; })
+  .then(function(remote){
+    if(remote && remote.settings){
+      var merged=mergeRules(state.categoryRules, remote.settings.categoryRules||[]);
+      if(merged.length!==state.categoryRules.length){ state.categoryRules=merged; saveSettings(true); }
+      var rb=remote.settings.budgets||{};
+      Object.keys(rb).forEach(function(k){ if(!(k in state.budgets)) state.budgets[k]=rb[k]; });
+    }
+    var payload={
+      transactions:state.transactions,
+      settings:{categoryGroups:state.categoryGroups, incomeCategories:state.incomeCategories, paymentMethods:state.paymentMethods, categoryRules:state.categoryRules, budgets:state.budgets},
+      updatedAt:Date.now()
+    };
+    state._lastSyncedAt=payload.updatedAt;
+    return fetch(url,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)})
+      .then(function(res){ setSyncStatus(res.ok?"ok":"error"); })
+      .catch(function(){ setSyncStatus("error"); });
+  }).then(function(){
+    pushInFlight=false;
+    if(pushQueued){ pushQueued=false; pushToCloud(); }
+  });
 }
 function pullFromCloud(manual){
   var url=syncEndpoint(); if(!url) return;
@@ -285,8 +322,13 @@ function pullFromCloud(manual){
         state.categoryGroups=remote.settings.categoryGroups||state.categoryGroups;
         state.incomeCategories=remote.settings.incomeCategories||state.incomeCategories;
         state.paymentMethods=remote.settings.paymentMethods||state.paymentMethods;
-        state.categoryRules=remote.settings.categoryRules||state.categoryRules;
-        state.budgets=remote.settings.budgets||state.budgets;
+        state.categoryRules=remote.settings.categoryRules?mergeRules(state.categoryRules, remote.settings.categoryRules):state.categoryRules;
+        if(remote.settings.budgets){
+          var mergedB={};
+          Object.keys(remote.settings.budgets).forEach(function(k){ mergedB[k]=remote.settings.budgets[k]; });
+          Object.keys(state.budgets).forEach(function(k){ mergedB[k]=state.budgets[k]; });
+          state.budgets=mergedB;
+        }
       }
       state._lastSyncedAt=remote.updatedAt||Date.now();
       if(!state.categoryGroups["定額固定費"]){
