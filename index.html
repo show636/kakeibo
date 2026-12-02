@@ -104,21 +104,27 @@ function esc(s){return (s==null?"":String(s)).replace(/[&<>"']/g,function(c){
   return {"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c];});}
 
 var PIE_COLORS=["#2C4A6E","#B33A3A","#B8935F","#5A7A63","#7B5E8C","#3D6B7D","#9C6644","#4E5D6C","#8C4A4A","#5F7A8C","#6E7F5C","#8A6F9E"];
-var MAJOR_COLORS={"固定費":"#2C4A6E","変動費":"#B8935F","特別費":"#B33A3A"};
+var MAJOR_COLORS={"定額固定費":"#2C4A6E","変動固定費":"#3D6B7D","投資":"#5A7A63","変動費":"#B8935F","特別費":"#B33A3A","固定費":"#2C4A6E"};
 
-var DEFAULT_CATEGORY_GROUPS={
-  "固定費":["住居費","通信費","保険","奨学金","保育教育費","投資"],
-  "変動費":["食費","光熱費","日用品","交通費","医療費","交際費","被服美容費","外食費","雑費"],
+var NEW_CATEGORY_GROUPS={
+  "定額固定費":["住居費","通信費","保険","奨学金","保育教育費","サブスク"],
+  "変動固定費":["光熱費","電気代","ガス代","水道代"],
+  "投資":["固定投資","スポット投資"],
+  "変動費":["食費","日用品","交通費","医療費","交際費","被服美容費","外食費","雑費"],
   "特別費":["特別費"]
 };
+var DEFAULT_CATEGORY_GROUPS=NEW_CATEGORY_GROUPS;
 var DEFAULT_INCOME_CATEGORIES=["給与","賞与","副業","その他"];
-var DEFAULT_PAYMENT_METHODS=["彰吾クレジット","千紗都クレジット","現金","口座引き落とし","その他"];
+var DEFAULT_PAYMENT_METHODS=["自分クレジット","妻クレジット","現金","口座引き落とし","その他"];
 var PERSON_OPTIONS=["自分","妻"];
 
 var CATEGORY_KEYWORDS={
   "食費":["スーパー","マート","食品","コンビニ","セブン","ローソン","ファミマ","イオン"],
   "外食費":["レストラン","カフェ","マクドナルド","スタバ","居酒屋","定食"],
-  "光熱費":["電気","ガス","水道","東京電力","東京ガス"],
+  "電気代":["東京電力","tepco","電気料金","電力"],
+  "ガス代":["東京ガス","ガス料金"],
+  "水道代":["水道局","水道料金","上下水道"],
+  "光熱費":["光熱費","エネルギー"],
   "日用品":["ドラッグ","薬局","100円","ダイソー","ニトリ","無印"],
   "交通費":["jr ","交通","タクシー","駐車","ガソリン","eneos","定期","suica","pasmo","メトロ","バス"],
   "医療費":["病院","クリニック","歯科","医院","薬局"],
@@ -129,7 +135,9 @@ var CATEGORY_KEYWORDS={
   "保険":["生命保険","損保","保険料","かんぽ","日本生命","第一生命","東京海上"],
   "奨学金":["奨学金","学生支援機構","jasso"],
   "保育教育費":["保育園","幼稚園","学費","授業料","塾","習い事"],
-  "投資":["証券","積立","nisa","ideco","投信","投資信託"]
+  "固定投資":["証券","積立","nisa","ideco","投信","投資信託","sbi","楽天証券","マネックス","松井証券"],
+  "スポット投資":["スポット購入","個別株購入"],
+  "サブスク":["netflix","spotify","youtube premium","amazonプライム","プライム会費","apple.com/bill","icloud","サブスク"]
 };
 
 function guessCategory(text,groups){
@@ -147,6 +155,46 @@ function majorOf(sub,groups){
   for(var m in groups){ if(groups[m].indexOf(sub)>=0) return m; }
   return Object.keys(groups)[0];
 }
+
+/* ---------- learned classification rules (v3) ---------- */
+function normalizeStore(t){
+  var x=String(t||"").normalize("NFKC").toLowerCase();
+  x=x.replace(/[\s　]+/g,"");
+  x=x.replace(/(株式会社|有限会社|\(株\)|（株）)/g,"");
+  return x;
+}
+function learnRule(store,category){
+  var pat=normalizeStore(store);
+  if(!pat||!category) return;
+  var found=false;
+  state.categoryRules=state.categoryRules.map(function(r){
+    if(r.pattern===pat){ found=true; return {pattern:pat,store:store,category:category}; }
+    return r;
+  });
+  if(!found) state.categoryRules=state.categoryRules.concat([{pattern:pat,store:store,category:category}]);
+  saveSettings();
+}
+function removeRule(pat){
+  state.categoryRules=state.categoryRules.filter(function(r){return r.pattern!==pat;});
+  saveSettings();
+  document.getElementById("main").innerHTML=renderTab();
+}
+function guessCategorySmart(text,groups){
+  var flat=[].concat.apply([],Object.keys(groups).map(function(k){return groups[k];}));
+  var n=normalizeStore(text);
+  if(n){
+    var i, r;
+    for(i=0;i<state.categoryRules.length;i++){ r=state.categoryRules[i];
+      if(r.pattern===n && flat.indexOf(r.category)>=0) return r.category; }
+    for(i=0;i<state.categoryRules.length;i++){ r=state.categoryRules[i];
+      if(r.pattern.length>=2 && flat.indexOf(r.category)>=0 && (n.indexOf(r.pattern)>=0 || r.pattern.indexOf(n)>=0)) return r.category; }
+  }
+  return guessCategory(text,groups);
+}
+function unclassifiedTx(){
+  return state.transactions.filter(function(t){ return t.type==="expense" && t.category==="雑費"; });
+}
+
 function normalizeDate(s){
   var m=s.match(/(\d{4})[\/\-年](\d{1,2})[\/\-月](\d{1,2})/);
   if(m) return m[1]+"-"+("0"+m[2]).slice(-2)+"-"+("0"+m[3]).slice(-2);
@@ -190,6 +238,8 @@ function loadState(){
     categoryGroups:settings.categoryGroups||DEFAULT_CATEGORY_GROUPS,
     incomeCategories:settings.incomeCategories||DEFAULT_INCOME_CATEGORIES,
     paymentMethods:settings.paymentMethods||DEFAULT_PAYMENT_METHODS,
+    categoryRules:settings.categoryRules||[],
+    budgets:settings.budgets||{},
     syncUrl:syncUrl,
     person:person
   };
@@ -199,9 +249,7 @@ function saveTransactions(skipPush){
   if(!skipPush) pushToCloud();
 }
 function saveSettings(skipPush){
-  try{ localStorage.setItem("kakeibo_settings",JSON.stringify({
-    categoryGroups:state.categoryGroups, incomeCategories:state.incomeCategories, paymentMethods:state.paymentMethods
-  })); }catch(e){ toast("設定の保存に失敗しました","error"); }
+  try{ localStorage.setItem("kakeibo_settings",JSON.stringify({categoryGroups:state.categoryGroups, incomeCategories:state.incomeCategories, paymentMethods:state.paymentMethods, categoryRules:state.categoryRules, budgets:state.budgets})); }catch(e){ toast("設定の保存に失敗しました","error"); }
   if(!skipPush) pushToCloud();
 }
 
@@ -215,7 +263,7 @@ function pushToCloud(){
   var url=syncEndpoint(); if(!url) return;
   var payload={
     transactions:state.transactions,
-    settings:{categoryGroups:state.categoryGroups, incomeCategories:state.incomeCategories, paymentMethods:state.paymentMethods},
+    settings:{categoryGroups:state.categoryGroups, incomeCategories:state.incomeCategories, paymentMethods:state.paymentMethods, categoryRules:state.categoryRules, budgets:state.budgets},
     updatedAt:Date.now()
   };
   state._lastSyncedAt=payload.updatedAt;
@@ -237,8 +285,15 @@ function pullFromCloud(manual){
         state.categoryGroups=remote.settings.categoryGroups||state.categoryGroups;
         state.incomeCategories=remote.settings.incomeCategories||state.incomeCategories;
         state.paymentMethods=remote.settings.paymentMethods||state.paymentMethods;
+        state.categoryRules=remote.settings.categoryRules||state.categoryRules;
+        state.budgets=remote.settings.budgets||state.budgets;
       }
       state._lastSyncedAt=remote.updatedAt||Date.now();
+      if(!state.categoryGroups["定額固定費"]){
+        try{ localStorage.removeItem("kakeibo_schema"); }catch(e){}
+        migrateToPlanA();
+      }
+      if(!state.categoryGroups["投資"]) migrateInvestment();
       saveTransactions(true); saveSettings(true);
       if(manual) toast("同期しました");
       if(document.getElementById("main")) document.getElementById("main").innerHTML=renderTab();
@@ -281,6 +336,9 @@ var state={
   categoryGroups:loaded.categoryGroups,
   incomeCategories:loaded.incomeCategories,
   paymentMethods:loaded.paymentMethods,
+  categoryRules:loaded.categoryRules,
+  budgets:loaded.budgets,
+  reviewOnly:false,
   month:todayStr().slice(0,7),
   manualType:"expense",
   manualMajor:Object.keys(loaded.categoryGroups)[0],
@@ -289,7 +347,8 @@ var state={
   manualPayment:loaded.paymentMethods[0],
   receiptImage:null, receiptAnalyzing:false, receiptProgress:0, receiptDraft:null, receiptError:null,
   csvHeaders:[], csvRows:null, csvMapping:{date:"",store:"",amount:""},
-  csvBatchPayment:loaded.paymentMethods[0], csvPreview:[], csvFileName:"",
+  csvBatchPayment:loaded.paymentMethods[0], csvPreview:[], csvFileName:"", csvIncludeDuplicates:false,
+  editingId:null,
   syncUrl:loaded.syncUrl, syncStatus:loaded.syncUrl?"pending":"none", _lastSyncedAt:null,
   person:loaded.person
 };
@@ -382,15 +441,104 @@ function computeYtdComparison(){
   var hasLastYearData=state.transactions.some(function(t){ return t.type==="expense" && parseInt(t.date.slice(0,4),10)===refYear-1; });
   return {refYear:refYear, refMonth:refMonth, thisYear:sumUpTo(refYear), lastYear:sumUpTo(refYear-1), hasLastYearData:hasLastYearData};
 }
+
+/* ---------- dashboard helpers (v3) ---------- */
+function computePrevPeriodTotals(){
+  var y=parseInt(state.month.slice(0,4),10), m=parseInt(state.month.slice(5,7),10);
+  var pm=m===1?12:m-1, py=m===1?y-1:y;
+  var prevMonth=("000"+py).slice(-4)+"-"+("0"+pm).slice(-2);
+  var isCurrent=(state.month===todayStr().slice(0,7));
+  var dayLimit=isCurrent?parseInt(todayStr().slice(8,10),10):31;
+  var inc=0, exp=0, has=false;
+  state.transactions.forEach(function(t){
+    if(monthOf(t.date)!==prevMonth) return;
+    if(parseInt(t.date.slice(8,10),10)>dayLimit) return;
+    has=true;
+    if(t.type==="income") inc+=Number(t.amount||0); else exp+=Number(t.amount||0);
+  });
+  return {income:has?inc:null, expense:has?exp:null};
+}
+function inboxHtml(){
+  var list=monthTx().filter(function(t){return t.type==="expense"&&t.category==="雑費";});
+  if(list.length===0) return "";
+  var total=list.reduce(function(s2,t){return s2+Number(t.amount||0);},0);
+  return '<div class="card" style="border-color:var(--seal);"><div class="row"><div><h3 style="margin:0 0 4px;">未仕分けが '+list.length+' 件あります</h3>'+
+    '<p class="hint" style="margin:0;">雑費のままの支出 合計 '+formatYen(total)+'。仕分けすると次回から自動になります。</p></div>'+
+    '<button class="btn seal-btn" style="width:auto;padding:9px 14px;flex-shrink:0;" onclick="gotoReview()">仕分けする</button></div></div>';
+}
+
+function essentialHtml(d){
+  var flat=0, varFixed=0;
+  d.mt.forEach(function(t){
+    if(t.type!=="expense") return;
+    if(t.majorCategory==="定額固定費") flat+=Number(t.amount||0);
+    if(t.majorCategory==="変動固定費") varFixed+=Number(t.amount||0);
+  });
+  var total=flat+varFixed;
+  if(total<=0) return "";
+  var ratio=d.incomeTotal>0?Math.round(total/d.incomeTotal*100):null;
+  return '<div class="card"><h3>今月の必須支出（固定費）</h3>'+
+    '<div class="row" style="gap:10px;"><div class="stat"><div class="lbl">定額固定費</div><div class="val mono">'+formatYen(flat)+'</div></div>'+
+    '<div class="stat"><div class="lbl">変動固定費</div><div class="val mono">'+formatYen(varFixed)+'</div></div>'+
+    '<div class="stat"><div class="lbl">合計</div><div class="val mono" style="color:var(--indigo)">'+formatYen(total)+'</div></div></div>'+
+    (ratio!==null?'<p class="hint" style="margin-top:8px;">収入に対して '+ratio+'%。残り '+formatYen(Math.max(0,d.incomeTotal-total))+' が変動費・特別費・貯蓄に使える分です。</p>':'')+
+    '</div>';
+}
+function budgetHtml(d){
+  var cats=Object.keys(state.budgets).filter(function(c){return Number(state.budgets[c])>0;});
+  if(cats.length===0) return "";
+  var spentByCat={};
+  d.mt.forEach(function(t){ if(t.type==="expense") spentByCat[t.category]=(spentByCat[t.category]||0)+Number(t.amount||0); });
+  var isCurrent=(state.month===todayStr().slice(0,7));
+  var now=new Date(); var dim=new Date(now.getFullYear(),now.getMonth()+1,0).getDate();
+  var elapsed=parseInt(todayStr().slice(8,10),10);
+  var html='<div class="card"><h3>予算の進み具合</h3>';
+  cats.sort(function(a,b){return (spentByCat[b]||0)/state.budgets[b]-(spentByCat[a]||0)/state.budgets[a];}).forEach(function(c){
+    var budget=Number(state.budgets[c]), spent=spentByCat[c]||0;
+    var pct=Math.round(spent/budget*100);
+    var expected=isCurrent?budget*elapsed/dim:budget;
+    var color=spent>budget?"var(--seal)":(spent>expected?"var(--gold)":"#5A7A63");
+    var majorC=majorOf(c,state.categoryGroups);
+    var fc=(isCurrent&&elapsed>0&&majorC==="変動費")?Math.round(spent*dim/elapsed):null;
+    var avg3=null;
+    if(majorC==="変動固定費"){
+      var sums=[0,0,0], base=new Date(); base.setDate(1);
+      state.transactions.forEach(function(t){
+        if(t.type!=="expense"||t.category!==c) return;
+        var td=new Date(t.date+"T00:00:00"); var diff=(base.getFullYear()-td.getFullYear())*12+(base.getMonth()-td.getMonth());
+        if(diff>=1&&diff<=3) sums[diff-1]+=Number(t.amount||0);
+      });
+      var pastMonths=[parseInt(state.month.slice(0,4),10)*12+parseInt(state.month.slice(5,7),10)];
+      var cnt=0, tot=0;
+      sums.forEach(function(v,i){ var has=state.transactions.some(function(t){return t.type==="expense"&&t.category===c&&((new Date(t.date+"T00:00:00").getFullYear()*12+new Date(t.date+"T00:00:00").getMonth())===(pastMonths[0]-1-i));}); if(has){cnt++; tot+=v;} });
+      if(cnt>0) avg3=Math.round(tot/cnt);
+    }
+    html+='<div style="margin-bottom:10px;"><div class="row" style="font-size:13px;"><span>'+esc(c)+'</span>'+
+      '<span class="mono">'+formatYen(spent)+' / '+formatYen(budget)+'（'+pct+'%）</span></div>'+
+      '<div style="height:8px;background:var(--chip-bg);border-radius:4px;margin-top:4px;"><div style="height:8px;border-radius:4px;width:'+Math.min(100,pct)+'%;background:'+color+';"></div></div>'+
+      (fc!==null?'<p class="hint" style="margin-top:3px;">このペースだと月末予測 '+formatYen(fc)+(fc>budget?'（予算オーバー見込み）':'')+'</p>':'')+
+      (avg3!==null?'<p class="hint" style="margin-top:3px;">直近3ヶ月平均 '+formatYen(avg3)+'（今月は '+(spent>=avg3?"+":"−")+formatYen(Math.abs(spent-avg3))+'）</p>':'')+
+      '</div>';
+  });
+  return html+'</div>';
+}
+
 function renderDashboard(){
   var d=computeTotals();
   var balance=d.incomeTotal-d.expenseTotal;
+  var prev=computePrevPeriodTotals();
+  function diffLbl(cur,prv,invert){
+    if(prv==null) return '<div class="lbl">前月データなし</div>';
+    var df=cur-prv; var col=(df===0)?"var(--muted)":(((df>0)!==!!invert)?"var(--seal)":"var(--income)");
+    return '<div class="lbl" style="color:'+col+'">前月同期比 '+(df>=0?"+":"−")+formatYen(Math.abs(df))+'</div>';
+  }
   var html='<input type="month" value="'+state.month+'" onchange="onMonthChange(this.value)" style="width:auto;margin-bottom:12px;" class="mono">';
   html+='<div class="row" style="gap:10px;margin-bottom:12px;">'+
-    '<div class="card stat"><div class="lbl">収入</div><div class="val mono" style="color:var(--income)">'+formatYen(d.incomeTotal)+'</div></div>'+
-    '<div class="card stat"><div class="lbl">支出</div><div class="val mono" style="color:var(--seal)">'+formatYen(d.expenseTotal)+'</div></div>'+
+    '<div class="card stat"><div class="lbl">収入</div><div class="val mono" style="color:var(--income)">'+formatYen(d.incomeTotal)+'</div>'+diffLbl(d.incomeTotal,prev.income,false)+'</div>'+
+    '<div class="card stat"><div class="lbl">支出</div><div class="val mono" style="color:var(--seal)">'+formatYen(d.expenseTotal)+'</div>'+diffLbl(d.expenseTotal,prev.expense,true)+'</div>'+
     '<div class="card stat"><div class="lbl">収支</div><div class="val mono" style="color:'+(balance>=0?"var(--income)":"var(--seal)")+'">'+formatYen(balance)+'</div></div>'+
     '</div>';
+  html+=essentialHtml(d)+inboxHtml()+budgetHtml(d);
 
   var ytd=computeYtdComparison();
   html+='<div class="card"><h3>年間累計の比較（'+ytd.refYear+'年 1月〜'+ytd.refMonth+'月）</h3>';
@@ -424,10 +572,15 @@ function renderDashboard(){
     majors.forEach(function(major){
       html+='<div class="majorblock"><div class="mtitle" style="color:'+(MAJOR_COLORS[major]||"#6B6350")+'">'+esc(major)+'</div>';
       var subs=d.grouped[major];
-      Object.keys(subs).sort(function(a,b){return subs[b].total-subs[a].total;}).forEach(function(cat){
+      var catNames=Object.keys(subs).sort(function(a,b){return subs[b].total-subs[a].total;});
+      var maxSub=catNames.length?subs[catNames[0]].total:0;
+      catNames.forEach(function(cat){
         var wifeAmt=(subs[cat].byPerson&&subs[cat].byPerson["妻"])||0;
+        var share=d.expenseTotal>0?Math.round(subs[cat].total/d.expenseTotal*100):0;
         html+='<div class="subrow"><span>'+esc(cat)+'</span><span class="mono">'+formatYen(subs[cat].total)+
-          (wifeAmt>0?' <span style="color:var(--muted)">（'+formatYen(wifeAmt)+'）</span>':'')+'</span></div>';
+          ' <span style="color:var(--muted)">'+share+'%</span>'+
+          (wifeAmt>0?' <span style="color:var(--muted)">（'+formatYen(wifeAmt)+'）</span>':'')+'</span></div>'+
+          '<div style="height:4px;background:var(--chip-bg);border-radius:2px;margin:0 0 5px 8px;"><div style="height:4px;border-radius:2px;width:'+(maxSub>0?Math.round(subs[cat].total/maxSub*100):0)+'%;background:'+(MAJOR_COLORS[major]||"#6B6350")+';"></div></div>';
       });
       html+='</div>';
     });
@@ -442,6 +595,7 @@ function renderDashboard(){
         '<span class="cat">'+esc(t.category)+'</span>'+
         (t.person?'<span class="cat" style="background:transparent;color:var(--muted);">'+esc(t.person)+'</span>':'')+
         '<span class="amt mono'+(t.type==="income"?" income":"")+'">'+(t.type==="income"?"+":"-")+formatYen(t.amount)+'</span>'+
+        '<button class="del-btn" style="color:var(--indigo);" onclick="editTxn(\''+t.id+'\')">✎</button>'+
         '<button class="del-btn" onclick="deleteTxn(\''+t.id+'\')">✕</button></div>';
     });
   }
@@ -450,6 +604,10 @@ function renderDashboard(){
 }
 function onMonthChange(v){ state.month=v; document.getElementById("main").innerHTML=renderTab(); }
 function deleteTxn(id){
+  var t=state.transactions.find(function(x){return x.id===id;});
+  var label=t?("「"+(t.store||"")+" "+formatYen(t.amount)+"（"+t.date+"）」を"):"この取引を";
+  if(!window.confirm(label+"削除しますか？\nこの操作は取り消せません。先に設定画面からバックアップを取るのがおすすめです。")) return;
+  if(state.editingId===id) state.editingId=null;
   state.transactions=state.transactions.filter(function(t){return t.id!==id;});
   saveTransactions();
   document.getElementById("main").innerHTML=renderTab();
@@ -502,7 +660,7 @@ function analyzeReceipt(){
     }
   }).then(function(result){
     var parsed=parseReceiptText(result.data.text||"");
-    var category=guessCategory(parsed.store,state.categoryGroups);
+    var category=guessCategorySmart(parsed.store,state.categoryGroups);
     var major=majorOf(category,state.categoryGroups);
     state.receiptDraft={
       store:parsed.store, date:parsed.date, amount:parsed.amount,
@@ -531,6 +689,7 @@ function confirmReceiptSave(){
   var category=document.getElementById("receiptCat").value;
   var payment=document.getElementById("receiptPay").value;
   if(!store||!amount){ toast("店名と金額を入力してください","error"); return; }
+  learnRule(store,category);
   addTransactions([{id:uid(),type:"expense",date:date,store:store,amount:amount,majorCategory:major,category:category,paymentMethod:payment,memo:"",source:"receipt",person:state.person||""}]);
   toast("レシートを記帳しました");
   state.receiptImage=null; state.receiptDraft=null;
@@ -612,15 +771,23 @@ function handleCsvFile(input){
   };
   reader.readAsText(file,"shift-jis");
 }
+function dupKey(date,store,amount){ return (date||"")+"|"+String(store||"").trim().toLowerCase()+"|"+Number(amount||0); }
 function recomputeCsvPreview(){
   if(!state.csvRows || !state.csvMapping.date || !state.csvMapping.amount){ state.csvPreview=[]; return; }
+  var existing={};
+  state.transactions.forEach(function(t){ if(t.type==="expense") existing[dupKey(t.date,t.store,t.amount)]=true; });
+  var seenInFile={};
   var rows=state.csvRows.map(function(r){
     var store=state.csvMapping.store?r[state.csvMapping.store]:"";
     var amountRaw=(r[state.csvMapping.amount]||"").toString().replace(/[¥,円\s]/g,"");
     var amount=Number(amountRaw);
     var dateRaw=(r[state.csvMapping.date]||"").toString().trim();
-    var category=guessCategory(store,state.categoryGroups);
-    return {id:uid(),date:normalizeDate(dateRaw),store:store||"(不明な利用先)",amount:amount,majorCategory:majorOf(category,state.categoryGroups),category:category,source:"csv"};
+    var category=guessCategorySmart(store,state.categoryGroups);
+    var d=normalizeDate(dateRaw);
+    var key=dupKey(d,store||"(不明な利用先)",amount);
+    var dup=!!existing[key]||!!seenInFile[key];
+    seenInFile[key]=true;
+    return {id:uid(),date:d,store:store||"(不明な利用先)",amount:amount,majorCategory:majorOf(category,state.categoryGroups),category:category,source:"csv",duplicate:dup};
   }).filter(function(r){ return r.date && !isNaN(r.amount) && r.amount!==0; });
   state.csvPreview=rows;
 }
@@ -632,16 +799,21 @@ function onCsvMappingChange(field,val){
 function onCsvBatchPaymentChange(val){ state.csvBatchPayment=val; document.getElementById("main").innerHTML=renderTab(); }
 function updateCsvRowCategory(id,cat){
   state.csvPreview=state.csvPreview.map(function(r){
-    if(r.id===id) return Object.assign({},r,{category:cat,majorCategory:majorOf(cat,state.categoryGroups)});
+    if(r.id===id){ learnRule(r.store,cat); return Object.assign({},r,{category:cat,majorCategory:majorOf(cat,state.categoryGroups)}); }
     return r;
   });
   document.getElementById("main").innerHTML=renderTab();
+  toast("「次回から自動で "+cat+"」に覚えました");
 }
+function onCsvIncludeDupChange(v){ state.csvIncludeDuplicates=v; }
 function confirmCsvImport(){
   if(state.csvPreview.length===0) return;
   var payment=state.csvBatchPayment;
-  addTransactions(state.csvPreview.map(function(r){ return Object.assign({},r,{type:"expense",paymentMethod:payment,memo:"",person:state.person||""}); }));
-  toast(state.csvPreview.length+"件を取り込みました");
+  var rows=state.csvPreview.filter(function(r){ return state.csvIncludeDuplicates || !r.duplicate; });
+  var skipped=state.csvPreview.length-rows.length;
+  if(rows.length===0){ toast("すべて重複のため取り込みませんでした","error"); return; }
+  addTransactions(rows.map(function(r){ var c=Object.assign({},r,{type:"expense",paymentMethod:payment,memo:"",person:state.person||""}); delete c.duplicate; return c; }));
+  toast(rows.length+"件を取り込みました"+(skipped>0?"（重複 "+skipped+" 件をスキップ）":""));
   state.csvRows=null; state.csvHeaders=[]; state.csvPreview=[]; state.csvFileName="";
   document.getElementById("main").innerHTML=renderTab();
 }
@@ -666,9 +838,14 @@ function renderCsv(){
 
   if(state.csvPreview.length>0){
     var allSubs=[].concat.apply([],Object.keys(state.categoryGroups).map(function(k){return state.categoryGroups[k];}));
+    var dupCount=state.csvPreview.filter(function(r){return r.duplicate;}).length;
     html+='<div class="card"><h3>プレビュー（'+state.csvPreview.length+'件・支払方法: '+esc(state.csvBatchPayment)+'）</h3>';
+    if(dupCount>0){
+      html+='<p class="hint" style="color:var(--seal);">⚠ 重複の可能性が '+dupCount+' 件あります（日付・利用先・金額が既存の記帳、またはこのファイル内の前の行と一致）。初期設定では重複分は取り込みません。</p>'+
+        '<label style="display:flex;align-items:center;gap:8px;font-size:13px;margin-bottom:8px;"><input type="checkbox" style="width:auto;" '+(state.csvIncludeDuplicates?"checked":"")+' onchange="onCsvIncludeDupChange(this.checked)"> 重複分も取り込む（同じ店で同額を2回払った場合など）</label>';
+    }
     state.csvPreview.forEach(function(r){
-      html+='<div class="txn"><span class="date mono">'+esc(r.date.slice(5))+'</span><span class="store">'+esc(r.store)+'</span>'+
+      html+='<div class="txn"'+(r.duplicate?' style="opacity:.55;"':"")+'><span class="date mono">'+esc(r.date.slice(5))+'</span><span class="store">'+esc(r.store)+(r.duplicate?' <span class="cat" style="background:var(--seal);color:#fff;">重複?</span>':"")+'</span>'+
         '<select style="width:auto;font-size:11px;padding:3px 5px;" onchange="updateCsvRowCategory(\''+r.id+'\',this.value)">';
       allSubs.forEach(function(c){ html+='<option'+(c===r.category?" selected":"")+'>'+esc(c)+'</option>'; });
       html+='</select><span class="amt mono">'+formatYen(r.amount)+'</span></div>';
@@ -733,13 +910,16 @@ function txnListHtml(){
       '<span class="cat">'+esc(t.category)+'</span>'+
       (t.person?'<span class="cat" style="background:transparent;color:var(--muted);">'+esc(t.person)+'</span>':'')+
       '<span class="amt mono'+(t.type==="income"?" income":"")+'">'+(t.type==="income"?"+":"-")+formatYen(t.amount)+'</span>'+
+      '<button class="del-btn" style="color:var(--indigo);" onclick="editTxn(\''+t.id+'\')">✎</button>'+
       '<button class="del-btn" onclick="deleteTxn(\''+t.id+'\');onSearchInput(state._query||\'\')">✕</button></div>';
   });
   html+='</div>';
   return html;
 }
 function renderList(){
-  var html='<div class="card"><h3>手入力で追加</h3>';
+  var html=renderReviewCard();
+  html+=renderEditCard();
+  html+='<div class="card"><h3>手入力で追加</h3>';
   html+='<div class="toggle2"><button id="typeExpBtn" class="on-exp" onclick="onManualTypeChange(\'expense\')">支出</button>'+
     '<button id="typeIncBtn" onclick="onManualTypeChange(\'income\')">収入</button></div>';
   html+='<label class="field">日付<input id="manualDate" type="date" value="'+todayStr()+'"></label>';
@@ -753,6 +933,104 @@ function renderList(){
   html+='<input placeholder="検索…" oninput="onSearchInput(this.value)" style="margin-bottom:8px;">';
   html+='<div id="txnListBox">'+txnListHtml()+'</div></div>';
   return html;
+}
+
+
+/* ---------- edit transaction (v2) ---------- */
+function editTxn(id){
+  state.editingId=id;
+  state.tab="list";
+  render();
+  window.scrollTo(0,0);
+}
+function cancelEdit(){ state.editingId=null; document.getElementById("main").innerHTML=renderTab(); }
+function editTxnData(){ return state.transactions.find(function(t){return t.id===state.editingId;})||null; }
+function editCatAreaHtml(t){
+  if(t.type==="income"){
+    var h='<label class="field">収入カテゴリ<select id="editIncCat">';
+    state.incomeCategories.forEach(function(c){ h+='<option'+(c===t.category?" selected":"")+'>'+esc(c)+'</option>'; });
+    return h+'</select></label>';
+  }
+  var majors=Object.keys(state.categoryGroups);
+  var major=t.majorCategory&&state.categoryGroups[t.majorCategory]?t.majorCategory:majors[0];
+  var h='<label class="field">大項目<select id="editMajor" onchange="onEditMajorChange(this.value)">';
+  majors.forEach(function(m){ h+='<option'+(m===major?" selected":"")+'>'+esc(m)+'</option>'; });
+  h+='</select></label><label class="field">カテゴリ<select id="editCat">';
+  state.categoryGroups[major].forEach(function(c){ h+='<option'+(c===t.category?" selected":"")+'>'+esc(c)+'</option>'; });
+  h+='</select></label><label class="field">支払方法<select id="editPay">';
+  state.paymentMethods.forEach(function(pm){ h+='<option'+(pm===t.paymentMethod?" selected":"")+'>'+esc(pm)+'</option>'; });
+  return h+'</select></label>';
+}
+function onEditMajorChange(m){
+  var t=editTxnData(); if(!t) return;
+  var tmp=Object.assign({},t,{majorCategory:m,category:state.categoryGroups[m][0]});
+  var box=document.getElementById("editCatArea"); if(box) box.innerHTML=editCatAreaHtml(tmp);
+}
+function renderEditCard(){
+  var t=editTxnData(); if(!t) return "";
+  var html='<div class="card" style="border-color:var(--indigo);"><h3>取引を編集</h3>';
+  html+='<label class="field">日付<input id="editDate" type="date" value="'+esc(t.date)+'"></label>';
+  html+='<label class="field">'+(t.type==="income"?"収入元":"店名・内容")+'<input id="editStore" value="'+esc(t.store)+'"></label>';
+  html+='<label class="field">金額<input id="editAmount" type="number" value="'+esc(t.amount)+'"></label>';
+  html+='<div id="editCatArea">'+editCatAreaHtml(t)+'</div>';
+  html+='<label class="field">入力者<select id="editPerson"><option value="">未設定</option>';
+  PERSON_OPTIONS.forEach(function(pn){ html+='<option'+(pn===t.person?" selected":"")+'>'+esc(pn)+'</option>'; });
+  html+='</select></label>';
+  html+='<div class="row" style="gap:8px;margin-top:8px;"><button class="btn" onclick="saveEdit()">保存する</button>'+
+        '<button class="btn ghost" onclick="cancelEdit()">キャンセル</button></div></div>';
+  return html;
+}
+function saveEdit(){
+  var t=editTxnData(); if(!t) return;
+  var oldCategory=t.category;
+  var date=document.getElementById("editDate").value;
+  var store=document.getElementById("editStore").value.trim();
+  var amount=Number(document.getElementById("editAmount").value);
+  if(!date||!store||!amount){ toast("日付・内容・金額を入れてください","error"); return; }
+  t.date=date; t.store=store; t.amount=amount;
+  t.person=document.getElementById("editPerson").value||"";
+  if(t.type==="income"){
+    t.category=document.getElementById("editIncCat").value; t.majorCategory="収入";
+  }else{
+    t.majorCategory=document.getElementById("editMajor").value;
+    t.category=document.getElementById("editCat").value;
+    t.paymentMethod=document.getElementById("editPay").value;
+  }
+  if(t.type==="expense" && t.category!==oldCategory) learnRule(t.store,t.category);
+  state.transactions.sort(function(a,b){return a.date<b.date?1:-1;});
+  state.editingId=null;
+  saveTransactions();
+  document.getElementById("main").innerHTML=renderTab();
+  toast("編集を保存しました");
+}
+
+
+/* ---------- unclassified review (v3) ---------- */
+function gotoReview(){ state.reviewOnly=true; state.tab="list"; render(); window.scrollTo(0,0); }
+function exitReview(){ state.reviewOnly=false; document.getElementById("main").innerHTML=renderTab(); }
+function reclassifyTxn(id,cat){
+  var t=state.transactions.find(function(x){return x.id===id;}); if(!t||!cat) return;
+  t.category=cat; t.majorCategory=majorOf(cat,state.categoryGroups);
+  learnRule(t.store,cat);
+  saveTransactions();
+  document.getElementById("main").innerHTML=renderTab();
+  toast("仕分けしました。次回から「"+t.store+"」は自動で "+cat+" です");
+}
+function renderReviewCard(){
+  if(!state.reviewOnly) return "";
+  var list=unclassifiedTx();
+  var allSubs=[].concat.apply([],Object.keys(state.categoryGroups).map(function(k){return state.categoryGroups[k];}));
+  var html='<div class="card" style="border-color:var(--seal);"><div class="row"><h3 style="margin:0;">未仕分けの仕分け（'+list.length+'件）</h3>'+
+    '<button class="btn ghost" style="width:auto;padding:6px 12px;" onclick="exitReview()">閉じる</button></div>';
+  html+='<p class="hint">カテゴリを選ぶと、その店は次回から自動で同じカテゴリに仕分けされます。</p>';
+  if(list.length===0) html+='<div class="empty">未仕分けはありません。</div>';
+  list.slice(0,100).forEach(function(t){
+    html+='<div class="txn"><span class="date mono">'+esc(t.date.slice(5))+'</span><span class="store">'+esc(t.store)+'</span>'+
+      '<select style="width:auto;font-size:11px;padding:3px 5px;" onchange="reclassifyTxn(\''+t.id+'\',this.value)"><option value="">選ぶ…</option>';
+    allSubs.forEach(function(c){ html+='<option>'+esc(c)+'</option>'; });
+    html+='</select><span class="amt mono">'+formatYen(t.amount)+'</span></div>';
+  });
+  return html+'</div>';
 }
 
 /* ---------- settings ---------- */
@@ -801,6 +1079,110 @@ function setPerson(p){
   document.getElementById("main").innerHTML=renderTab();
   toast("この端末の入力者を「"+p+"」に設定しました");
 }
+
+/* ---------- backup: export / restore (v2) ---------- */
+function downloadFile(name, text, type){
+  var blob=new Blob([text],{type:type||"application/json"});
+  var url=URL.createObjectURL(blob);
+  var a=document.createElement("a"); a.href=url; a.download=name;
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  setTimeout(function(){ URL.revokeObjectURL(url); },2000);
+}
+function exportBackupJson(){
+  var payload={app:"kakeibo",version:2,exportedAt:new Date().toISOString(),
+    transactions:state.transactions,
+    settings:{categoryGroups:state.categoryGroups, incomeCategories:state.incomeCategories, paymentMethods:state.paymentMethods, categoryRules:state.categoryRules, budgets:state.budgets}};
+  downloadFile("kakeibo-backup-"+todayStr()+".json", JSON.stringify(payload,null,2));
+  toast("バックアップを書き出しました（"+state.transactions.length+"件）");
+}
+function exportCsv(){
+  function q(v){ return '"'+String(v==null?"":v).replace(/"/g,'""')+'"'; }
+  var lines=["日付,種別,店名・内容,大項目,カテゴリ,金額,支払方法,入力者"];
+  state.transactions.forEach(function(t){
+    lines.push([t.date,t.type==="income"?"収入":"支出",t.store,t.majorCategory,t.category,t.amount,t.paymentMethod||"",t.person||""].map(q).join(","));
+  });
+  downloadFile("kakeibo-"+todayStr()+".csv", "\ufeff"+lines.join("\r\n"), "text/csv");
+  toast("CSVを書き出しました");
+}
+function handleRestoreFile(input){
+  var file=input.files[0]; if(!file) return;
+  var reader=new FileReader();
+  reader.onload=function(){
+    try{
+      var data=JSON.parse(reader.result);
+      var tx=Array.isArray(data)?data:data.transactions;
+      if(!Array.isArray(tx)) throw new Error("bad format");
+      tx=tx.filter(function(t){ return t && t.date && !isNaN(Number(t.amount)); }).map(function(t){
+        return {id:t.id||uid(),type:t.type==="income"?"income":"expense",date:String(t.date).slice(0,10),
+          store:t.store||"",amount:Number(t.amount),majorCategory:t.majorCategory||"変動費",category:t.category||"雑費",
+          paymentMethod:t.paymentMethod||"",memo:t.memo||"",source:t.source||"restore",person:t.person||""};
+      });
+      var when=data.exportedAt?("書き出し日時: "+data.exportedAt):"日時不明";
+      if(!window.confirm("バックアップから復元しますか？\n"+when+"\n復元件数: "+tx.length+" 件\n\n今のデータ（"+state.transactions.length+" 件）は上書きされます。")) return;
+      state.transactions=tx.sort(function(a,b){return a.date<b.date?1:-1;});
+      if(data.settings){
+        if(data.settings.categoryGroups) state.categoryGroups=data.settings.categoryGroups;
+        if(data.settings.incomeCategories) state.incomeCategories=data.settings.incomeCategories;
+        if(data.settings.paymentMethods) state.paymentMethods=data.settings.paymentMethods;
+        if(data.settings.categoryRules) state.categoryRules=data.settings.categoryRules;
+        if(data.settings.budgets) state.budgets=data.settings.budgets;
+      }
+      state.editingId=null;
+      saveTransactions(); saveSettings();
+      document.getElementById("main").innerHTML=renderTab();
+      toast("復元しました（"+tx.length+"件）");
+    }catch(e){ toast("復元に失敗しました。バックアップJSONを選んでください","error"); }
+    input.value="";
+  };
+  reader.readAsText(file,"utf-8");
+}
+function backupCardHtml(){
+  var html='<div class="card"><h3>バックアップ（書き出し・復元）</h3>';
+  html+='<p class="hint">全取引と設定をJSONで書き出せます。月に1回、書き出してiCloudやメール等に保管してください。復元すると今のデータは上書きされます。</p>';
+  html+='<div class="row" style="gap:8px;margin-top:8px;"><button class="btn" style="flex:1;" onclick="exportBackupJson()">JSONで書き出す</button>'+
+        '<button class="btn ghost" style="flex:1;" onclick="exportCsv()">CSVで書き出す</button></div>';
+  html+='<label class="btn ghost" style="display:block;text-align:center;margin-top:8px;cursor:pointer;">バックアップから復元<input type="file" accept=".json,application/json" style="display:none;" onchange="handleRestoreFile(this)"></label>';
+  return html+'</div>';
+}
+
+
+/* ---------- rules & budgets settings (v3) ---------- */
+function addRuleManual(){
+  var store=document.getElementById("newRuleStore").value.trim();
+  var cat=document.getElementById("newRuleCat").value;
+  if(!store){ toast("店名・キーワードを入れてください","error"); return; }
+  learnRule(store,cat);
+  document.getElementById("main").innerHTML=renderTab();
+  toast("ルールを覚えました");
+}
+function onBudgetChange(cat,val){
+  var n=Number(val)||0;
+  if(n>0) state.budgets[cat]=n; else delete state.budgets[cat];
+  saveSettings();
+}
+function rulesBudgetsHtml(){
+  var allSubs=[].concat.apply([],Object.keys(state.categoryGroups).map(function(k){return state.categoryGroups[k];}));
+  var html='<div class="card"><h3>覚えた仕分けルール（'+state.categoryRules.length+'件）</h3>';
+  html+='<p class="hint">CSV取込・レシート・編集でカテゴリを直すと自動で増えます。同期ONなら妻の端末にも共有されます。</p><div>';
+  state.categoryRules.forEach(function(r){
+    html+='<span class="chip">'+esc(r.store)+' → '+esc(r.category)+'<button onclick="removeRule(\''+esc(r.pattern)+'\')">✕</button></span>';
+  });
+  html+='</div><div class="row" style="gap:8px;margin-top:6px;"><input id="newRuleStore" placeholder="店名・キーワード" style="flex:1;">'+
+    '<select id="newRuleCat" style="width:auto;">';
+  allSubs.forEach(function(c){ html+='<option>'+esc(c)+'</option>'; });
+  html+='</select><button class="btn ghost" style="width:auto;padding:8px 12px;" onclick="addRuleManual()">覚える</button></div></div>';
+
+  html+='<div class="card"><h3>カテゴリ別の月予算</h3><p class="hint">入れたカテゴリだけ、ホームに進捗バーと月末予測が出ます。0または空欄で無効。</p>';
+  Object.keys(state.categoryGroups).forEach(function(major){
+    html+='<div class="mtitle" style="font-size:11px;font-weight:700;color:'+(MAJOR_COLORS[major]||"#6B6350")+';margin:8px 0 4px;">'+esc(major)+'</div>';
+    state.categoryGroups[major].forEach(function(c){
+      html+='<div class="row" style="margin-bottom:5px;"><span style="font-size:13px;">'+esc(c)+'</span>'+
+        '<input type="number" inputmode="numeric" placeholder="円／月" style="width:130px;" value="'+(state.budgets[c]||"")+'" onchange="onBudgetChange(\''+esc(c)+'\',this.value)"></div>';
+    });
+  });
+  return html+'</div>';
+}
+
 function renderSettings(){
   var html='<div class="card"><h3>この端末の入力者</h3>';
   html+='<p class="hint">ここで選んだ人が、この端末から記帳した支出・収入に記録されます。ホーム画面の「カテゴリ別内訳」で、妻の入力分が（　）内に表示されます。</p>';
@@ -844,10 +1226,100 @@ function renderSettings(){
   state.paymentMethods.forEach(function(p){ html+='<span class="chip">'+esc(p)+'<button onclick="removePayment(\''+esc(p)+'\')">✕</button></span>'; });
   html+='</div><div class="row" style="gap:8px;margin-top:6px;"><input id="newPayment" placeholder="新しい支払方法" style="flex:1;">'+
     '<button class="btn ghost" style="width:auto;padding:8px 12px;" onclick="addPayment()">追加</button></div></div>';
+  html+=rulesBudgetsHtml();
+  html+=backupCardHtml();
 
   return html;
 }
 
+
+/* ---------- schema migration to Plan A (v4) ---------- */
+function migrateToPlanA(){
+  var done=false;
+  try{ var sv=localStorage.getItem("kakeibo_schema"); done=(sv==="4"||sv==="5"); }catch(e){}
+  if(done) return;
+  var alreadyNew=!!state.categoryGroups["定額固定費"];
+  if(!alreadyNew){
+    // keep a silent pre-migration backup inside this device
+    try{
+      localStorage.setItem("kakeibo_backup_before_v4", JSON.stringify({
+        at:new Date().toISOString(), transactions:state.transactions,
+        settings:{categoryGroups:state.categoryGroups, incomeCategories:state.incomeCategories,
+          paymentMethods:state.paymentMethods, categoryRules:state.categoryRules, budgets:state.budgets}
+      }));
+    }catch(e){}
+    // merge: new structure + user's custom subcategories preserved
+    var oldMajorHome={"固定費":"定額固定費","変動費":"変動費","特別費":"特別費"};
+    var merged={};
+    Object.keys(NEW_CATEGORY_GROUPS).forEach(function(m){ merged[m]=NEW_CATEGORY_GROUPS[m].slice(); });
+    Object.keys(state.categoryGroups).forEach(function(oldMajor){
+      var home=merged[oldMajor]?oldMajor:(oldMajorHome[oldMajor]||"変動費");
+      (state.categoryGroups[oldMajor]||[]).forEach(function(sub){
+        var exists=Object.keys(merged).some(function(m){ return merged[m].indexOf(sub)>=0; });
+        if(!exists) merged[home].push(sub);
+      });
+    });
+    state.categoryGroups=merged;
+    // remap every transaction's major from its subcategory
+    state.transactions=state.transactions.map(function(t){
+      if(t.type!=="expense") return t;
+      var m=majorOf(t.category, state.categoryGroups);
+      return Object.assign({},t,{majorCategory:m});
+    });
+    saveSettings(); saveTransactions();
+  }
+  try{ localStorage.setItem("kakeibo_schema","4"); }catch(e){}
+}
+
+
+/* ---------- schema migration: investment major (v5) ---------- */
+function migrateInvestment(){
+  var strayTx=state.transactions.some(function(t){return t.type==="expense"&&t.category==="投資";});
+  var straySub=Object.keys(state.categoryGroups).some(function(m){return m!=="投資"&&state.categoryGroups[m].indexOf("投資")>=0;});
+  if(state.categoryGroups["投資"] && !strayTx && !straySub){
+    try{ localStorage.setItem("kakeibo_schema","5"); }catch(e){}
+    return;
+  }
+  try{
+    localStorage.setItem("kakeibo_backup_before_v5", JSON.stringify({
+      at:new Date().toISOString(), transactions:state.transactions,
+      settings:{categoryGroups:state.categoryGroups, incomeCategories:state.incomeCategories,
+        paymentMethods:state.paymentMethods, categoryRules:state.categoryRules, budgets:state.budgets}
+    }));
+  }catch(e){}
+  // rebuild groups in display order, pulling 投資 out of wherever it was
+  var order=["定額固定費","変動固定費","投資","変動費","特別費"];
+  var rebuilt={};
+  order.forEach(function(m){ rebuilt[m]=(m==="投資")?["固定投資","スポット投資"]:(state.categoryGroups[m]||[]).slice(); });
+  Object.keys(state.categoryGroups).forEach(function(m){
+    if(!rebuilt[m]) rebuilt[m]=state.categoryGroups[m].slice();
+  });
+  Object.keys(rebuilt).forEach(function(m){
+    if(m!=="投資") rebuilt[m]=rebuilt[m].filter(function(sub){ return sub!=="投資"; });
+  });
+  state.categoryGroups=rebuilt;
+  // existing 投資 transactions were recurring by nature -> 固定投資
+  state.transactions=state.transactions.map(function(t){
+    if(t.type==="expense" && t.category==="投資")
+      return Object.assign({},t,{category:"固定投資",majorCategory:"投資"});
+    if(t.type==="expense" && t.majorCategory==="投資")
+      return Object.assign({},t,{majorCategory:"投資"});
+    return t;
+  });
+  // budgets & learned rules follow the rename
+  if(state.budgets["投資"] && !state.budgets["固定投資"]){
+    state.budgets["固定投資"]=state.budgets["投資"];
+  }
+  delete state.budgets["投資"];
+  state.categoryRules=state.categoryRules.map(function(r){
+    return r.category==="投資"?Object.assign({},r,{category:"固定投資"}):r;
+  });
+  saveSettings(); saveTransactions();
+  try{ localStorage.setItem("kakeibo_schema","5"); }catch(e){}
+}
+
+migrateToPlanA();
+migrateInvestment();
 render();
 if(state.syncUrl){ pullFromCloud(false); startPolling(); }
 </script>
