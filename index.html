@@ -224,7 +224,7 @@ function guessCategorySmart(text,groups){
   return guessCategory(text,groups);
 }
 function unclassifiedTx(){
-  return state.transactions.filter(function(t){ return t.type==="expense" && t.category==="雑費"; });
+  return state.transactions.filter(function(t){ return t.type==="expense" && t.category==="雑費" && !t.reviewed; });
 }
 
 function normalizeDate(s){
@@ -871,7 +871,7 @@ function onCsvMappingChange(field,val){
 function onCsvBatchPaymentChange(val){ state.csvBatchPayment=val; document.getElementById("main").innerHTML=renderTab(); }
 function updateCsvRowCategory(id,cat){
   state.csvPreview=state.csvPreview.map(function(r){
-    if(r.id===id){ learnRule(r.store,cat); return Object.assign({},r,{category:cat,majorCategory:majorOf(cat,state.categoryGroups)}); }
+    if(r.id===id){ learnRule(r.store,cat); return Object.assign({},r,{category:cat,majorCategory:majorOf(cat,state.categoryGroups),userSet:true}); }
     return r;
   });
   document.getElementById("main").innerHTML=renderTab();
@@ -884,7 +884,7 @@ function confirmCsvImport(){
   var rows=state.csvPreview.filter(function(r){ return state.csvIncludeDuplicates || !r.duplicate; });
   var skipped=state.csvPreview.length-rows.length;
   if(rows.length===0){ toast("すべて重複のため取り込みませんでした","error"); return; }
-  addTransactions(rows.map(function(r){ var c=Object.assign({},r,{type:"expense",paymentMethod:payment,memo:"",person:state.person||""}); delete c.duplicate; return c; }));
+  addTransactions(rows.map(function(r){ var c=Object.assign({},r,{type:"expense",paymentMethod:payment,memo:"",person:state.person||""}); delete c.duplicate; if(r.userSet){ c.reviewed=true; } delete c.userSet; return c; }));
   toast(rows.length+"件を取り込みました"+(skipped>0?"（重複 "+skipped+" 件をスキップ）":""));
   state.csvRows=null; state.csvHeaders=[]; state.csvPreview=[]; state.csvFileName="";
   document.getElementById("main").innerHTML=renderTab();
@@ -1069,7 +1069,7 @@ function saveEdit(){
     t.paymentMethod=document.getElementById("editPay").value;
   }
   if(t.type==="expense" && t.category!==oldCategory) learnRule(t.store,t.category);
-  t.updatedAt=Date.now();
+  t.updatedAt=Date.now(); t.reviewed=true;
   state.transactions.sort(function(a,b){return a.date<b.date?1:-1;});
   state.editingId=null;
   saveTransactions();
@@ -1085,8 +1085,8 @@ function reclassifyTxn(id,cat){
   var t=state.transactions.find(function(x){return x.id===id;}); if(!t||!cat) return;
   var pat=normalizeStore(t.store); var now=Date.now(); var count=0;
   state.transactions.forEach(function(x){
-    if(x.type==="expense" && x.category==="雑費" && (x.id===id || (pat && normalizeStore(x.store)===pat))){
-      x.category=cat; x.majorCategory=majorOf(cat,state.categoryGroups); x.updatedAt=now; count++;
+    if(x.type==="expense" && x.category==="雑費" && !x.reviewed && (x.id===id || (pat && normalizeStore(x.store)===pat))){
+      x.category=cat; x.majorCategory=majorOf(cat,state.categoryGroups); x.updatedAt=now; x.reviewed=true; count++;
     }
   });
   learnRule(t.store,cat);
@@ -1098,16 +1098,25 @@ function renderReviewCard(){
   if(!state.reviewOnly) return "";
   var list=unclassifiedTx();
   var allSubs=[].concat.apply([],Object.keys(state.categoryGroups).map(function(k){return state.categoryGroups[k];}));
-  var html='<div class="card" style="border-color:var(--seal);"><div class="row"><h3 style="margin:0;">未仕分けの仕分け（'+list.length+'件）</h3>'+
-    '<button class="btn ghost" style="width:auto;padding:6px 12px;" onclick="exitReview()">閉じる</button></div>';
-  html+='<p class="hint">カテゴリを選ぶと、同じ店の未仕分けはまとめて仕分けされ、次回からも自動で同じカテゴリになります。</p>';
-  if(list.length===0) html+='<div class="empty">未仕分けはありません。</div>';
-  list.slice(0,100).forEach(function(t){
-    html+='<div class="txn"><span class="date mono">'+esc(t.date.slice(5))+'</span><span class="store">'+esc(t.store)+'</span>'+
-      '<select style="width:auto;font-size:11px;padding:3px 5px;" onchange="reclassifyTxn(\''+t.id+'\',this.value)"><option value="">選ぶ…</option>';
-    allSubs.forEach(function(c){ html+='<option>'+esc(c)+'</option>'; });
-    html+='</select><span class="amt mono">'+formatYen(t.amount)+'</span></div>';
+  var groups={};
+  list.forEach(function(t){
+    var key=normalizeStore(t.store)||t.store;
+    if(!groups[key]) groups[key]={store:t.store,firstId:t.id,count:0,total:0,latest:t.date};
+    groups[key].count++; groups[key].total+=t.amount;
+    if(t.date>groups[key].latest){ groups[key].latest=t.date; groups[key].store=t.store; groups[key].firstId=t.id; }
   });
+  var glist=Object.keys(groups).map(function(k){return groups[k];}).sort(function(a,b){ return b.count-a.count || (a.latest<b.latest?1:-1); });
+  var html='<div class="card" style="border-color:var(--seal);"><div class="row"><h3 style="margin:0;">未仕分けの仕分け（'+list.length+'件・'+glist.length+'店舗）</h3>'+
+    '<button class="btn ghost" style="width:auto;padding:6px 12px;" onclick="exitReview()">閉じる</button></div>';
+  html+='<p class="hint">店ごとにまとめて表示しています。カテゴリを選ぶと、その店の未仕分けは全部まとめて仕分けされます。「雑費」を選んだ場合も「雑費で確定」として一覧から消えます。</p>';
+  if(list.length===0) html+='<div class="empty">未仕分けはありません。</div>';
+  glist.slice(0,100).forEach(function(g){
+    html+='<div class="txn"><span class="date mono">'+esc(g.latest.slice(5))+'</span><span class="store">'+esc(g.store)+(g.count>1?' <span class="cat">×'+g.count+'件</span>':"")+'</span>'+
+      '<select style="width:auto;font-size:11px;padding:3px 5px;" onchange="reclassifyTxn(\''+g.firstId+'\',this.value)"><option value="">選ぶ…</option>';
+    allSubs.forEach(function(c){ html+='<option>'+esc(c)+'</option>'; });
+    html+='</select><span class="amt mono">'+formatYen(g.total)+'</span></div>';
+  });
+  if(glist.length>100) html+='<p class="hint">ほか '+(glist.length-100)+' 店舗あります。仕分けを進めると表示されます。</p>';
   return html+'</div>';
 }
 
