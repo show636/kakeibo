@@ -167,6 +167,25 @@ function normalizeStore(t){
   x=x.replace(/[ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶ]/g,function(c){return small[c]||c;});
   return x;
 }
+function mergeTransactions(local, remote){
+  var byId={};
+  (remote||[]).forEach(function(t){ if(t&&t.id) byId[t.id]=t; });
+  (local||[]).forEach(function(t){
+    if(!t||!t.id) return;
+    var cur=byId[t.id];
+    if(!cur || (t.updatedAt||0)>=(cur.updatedAt||0)) byId[t.id]=t;
+  });
+  var cutoff=Date.now()-90*24*3600*1000;
+  return Object.keys(byId).map(function(k){return byId[k];}).filter(function(t){
+    var del=(state.deletedTx||{})[t.id];
+    return !(del && del>=(t.updatedAt||0) && del>cutoff);
+  }).sort(function(a,b){return a.date<b.date?1:-1;});
+}
+function mergeTombstones(a,b){
+  var out={};
+  [a||{},b||{}].forEach(function(m){ Object.keys(m).forEach(function(k){ out[k]=Math.max(out[k]||0, m[k]||0); }); });
+  return out;
+}
 function mergeRules(a,b){
   var byPat={};
   (a||[]).concat(b||[]).forEach(function(r){
@@ -262,6 +281,7 @@ function loadState(){
       return Object.keys(byPat).map(function(k){return byPat[k];});
     })(),
     budgets:settings.budgets||{},
+    deletedTx:settings.deletedTx||{},
     syncUrl:syncUrl,
     person:person
   };
@@ -271,7 +291,7 @@ function saveTransactions(skipPush){
   if(!skipPush) pushToCloud();
 }
 function saveSettings(skipPush){
-  try{ localStorage.setItem("kakeibo_settings",JSON.stringify({categoryGroups:state.categoryGroups, incomeCategories:state.incomeCategories, paymentMethods:state.paymentMethods, categoryRules:state.categoryRules, budgets:state.budgets})); }catch(e){ toast("設定の保存に失敗しました","error"); }
+  try{ localStorage.setItem("kakeibo_settings",JSON.stringify({categoryGroups:state.categoryGroups, incomeCategories:state.incomeCategories, paymentMethods:state.paymentMethods, categoryRules:state.categoryRules, budgets:state.budgets, deletedTx:state.deletedTx})); }catch(e){ toast("設定の保存に失敗しました","error"); }
   if(!skipPush) pushToCloud();
 }
 
@@ -288,6 +308,11 @@ function pushToCloud(){
   pushInFlight=true;
   fetch(url).then(function(res){ return res.ok?res.json():null; }).catch(function(){ return null; })
   .then(function(remote){
+    if(remote && remote.transactions){
+      state.deletedTx=mergeTombstones(state.deletedTx, (remote.settings&&remote.settings.deletedTx)||{});
+      var mTx=mergeTransactions(state.transactions, remote.transactions);
+      if(JSON.stringify(mTx)!==JSON.stringify(state.transactions)){ state.transactions=mTx; saveTransactions(true); }
+    }
     if(remote && remote.settings){
       var merged=mergeRules(state.categoryRules, remote.settings.categoryRules||[]);
       if(merged.length!==state.categoryRules.length){ state.categoryRules=merged; saveSettings(true); }
@@ -296,7 +321,7 @@ function pushToCloud(){
     }
     var payload={
       transactions:state.transactions,
-      settings:{categoryGroups:state.categoryGroups, incomeCategories:state.incomeCategories, paymentMethods:state.paymentMethods, categoryRules:state.categoryRules, budgets:state.budgets},
+      settings:{categoryGroups:state.categoryGroups, incomeCategories:state.incomeCategories, paymentMethods:state.paymentMethods, categoryRules:state.categoryRules, budgets:state.budgets, deletedTx:state.deletedTx},
       updatedAt:Date.now()
     };
     state._lastSyncedAt=payload.updatedAt;
@@ -317,7 +342,8 @@ function pullFromCloud(manual){
     setSyncStatus("ok");
     if(!remote){ if(manual) pushToCloud(); return; }
     if(!state._lastSyncedAt || (remote.updatedAt && remote.updatedAt>state._lastSyncedAt)){
-      state.transactions=remote.transactions||[];
+      state.deletedTx=mergeTombstones(state.deletedTx, (remote.settings&&remote.settings.deletedTx)||{});
+      state.transactions=mergeTransactions(state.transactions, remote.transactions||[]);
       if(remote.settings){
         state.categoryGroups=remote.settings.categoryGroups||state.categoryGroups;
         state.incomeCategories=remote.settings.incomeCategories||state.incomeCategories;
@@ -337,6 +363,7 @@ function pullFromCloud(manual){
       }
       if(!state.categoryGroups["投資"]) migrateInvestment();
       saveTransactions(true); saveSettings(true);
+      if(JSON.stringify(state.transactions)!==JSON.stringify(remote.transactions||[])) pushToCloud();
       if(manual) toast("同期しました");
       if(document.getElementById("main")) document.getElementById("main").innerHTML=renderTab();
     }else if(manual){ toast("最新の状態です"); }
@@ -651,10 +678,13 @@ function deleteTxn(id){
   if(!window.confirm(label+"削除しますか？\nこの操作は取り消せません。先に設定画面からバックアップを取るのがおすすめです。")) return;
   if(state.editingId===id) state.editingId=null;
   state.transactions=state.transactions.filter(function(t){return t.id!==id;});
+  state.deletedTx[id]=Date.now(); saveSettings(true);
   saveTransactions();
   document.getElementById("main").innerHTML=renderTab();
 }
 function addTransactions(list){
+  var now=Date.now();
+  list.forEach(function(t){ t.updatedAt=now; });
   state.transactions=list.concat(state.transactions).sort(function(a,b){return a.date<b.date?1:-1;});
   saveTransactions();
 }
@@ -1039,6 +1069,7 @@ function saveEdit(){
     t.paymentMethod=document.getElementById("editPay").value;
   }
   if(t.type==="expense" && t.category!==oldCategory) learnRule(t.store,t.category);
+  t.updatedAt=Date.now();
   state.transactions.sort(function(a,b){return a.date<b.date?1:-1;});
   state.editingId=null;
   saveTransactions();
@@ -1052,11 +1083,16 @@ function gotoReview(){ state.reviewOnly=true; state.tab="list"; render(); window
 function exitReview(){ state.reviewOnly=false; document.getElementById("main").innerHTML=renderTab(); }
 function reclassifyTxn(id,cat){
   var t=state.transactions.find(function(x){return x.id===id;}); if(!t||!cat) return;
-  t.category=cat; t.majorCategory=majorOf(cat,state.categoryGroups);
+  var pat=normalizeStore(t.store); var now=Date.now(); var count=0;
+  state.transactions.forEach(function(x){
+    if(x.type==="expense" && x.category==="雑費" && (x.id===id || (pat && normalizeStore(x.store)===pat))){
+      x.category=cat; x.majorCategory=majorOf(cat,state.categoryGroups); x.updatedAt=now; count++;
+    }
+  });
   learnRule(t.store,cat);
   saveTransactions();
   document.getElementById("main").innerHTML=renderTab();
-  toast("仕分けしました。次回から「"+t.store+"」は自動で "+cat+" です");
+  toast(count>1 ? ("「"+t.store+"」の未仕分け "+count+"件をまとめて "+cat+" に仕分けしました") : ("仕分けしました。次回から「"+t.store+"」は自動で "+cat+" です"));
 }
 function renderReviewCard(){
   if(!state.reviewOnly) return "";
@@ -1064,7 +1100,7 @@ function renderReviewCard(){
   var allSubs=[].concat.apply([],Object.keys(state.categoryGroups).map(function(k){return state.categoryGroups[k];}));
   var html='<div class="card" style="border-color:var(--seal);"><div class="row"><h3 style="margin:0;">未仕分けの仕分け（'+list.length+'件）</h3>'+
     '<button class="btn ghost" style="width:auto;padding:6px 12px;" onclick="exitReview()">閉じる</button></div>';
-  html+='<p class="hint">カテゴリを選ぶと、その店は次回から自動で同じカテゴリに仕分けされます。</p>';
+  html+='<p class="hint">カテゴリを選ぶと、同じ店の未仕分けはまとめて仕分けされ、次回からも自動で同じカテゴリになります。</p>';
   if(list.length===0) html+='<div class="empty">未仕分けはありません。</div>';
   list.slice(0,100).forEach(function(t){
     html+='<div class="txn"><span class="date mono">'+esc(t.date.slice(5))+'</span><span class="store">'+esc(t.store)+'</span>'+
